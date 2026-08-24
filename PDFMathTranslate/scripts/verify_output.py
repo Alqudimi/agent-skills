@@ -1,18 +1,30 @@
-#!/usr/bin/env python3
 """
 Post-Translation Validation Script for PDFMathTranslate outputs.
 Checks file integrity, Arabic text presence, font embedding, and page counts.
 """
 
+import json
 import subprocess
 import sys
-import json
 from pathlib import Path
 
+COMMAND_TIMEOUT_SECONDS = 30
 
-def run_cmd(cmd: list) -> tuple:
-    """Run a shell command and return (stdout, stderr, returncode)."""
-    result = subprocess.run(cmd, capture_output=True, text=True)
+
+def run_cmd(cmd: list[str]) -> tuple[str, str, int]:
+    """Run a validation command with a bounded runtime and stable failure result."""
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        return "", f"command not found: {exc.filename}", 127
+    except subprocess.TimeoutExpired:
+        return "", f"command timed out after {COMMAND_TIMEOUT_SECONDS}s", 124
     return result.stdout, result.stderr, result.returncode
 
 
@@ -42,7 +54,7 @@ def check_pdf_validity(pdf_path: Path) -> dict:
 
 def check_arabic_text(pdf_path: Path) -> dict:
     """Extract text and count Arabic characters."""
-    stdout, stderr, rc = run_cmd(["pdftotext", str(pdf_path), "-"])
+    stdout, _stderr, rc = run_cmd(["pdftotext", str(pdf_path), "-"])
     if rc != 0:
         return {"check": "arabic_text", "status": "WARN", "detail": "pdftotext not available"}
     arabic_chars = sum(1 for ch in stdout if "\u0600" <= ch <= "\u06FF")
@@ -55,7 +67,7 @@ def check_arabic_text(pdf_path: Path) -> dict:
 
 def check_fonts_embedded(pdf_path: Path) -> dict:
     """Check if fonts are embedded using pdffonts."""
-    stdout, stderr, rc = run_cmd(["pdffonts", str(pdf_path)])
+    stdout, _stderr, rc = run_cmd(["pdffonts", str(pdf_path)])
     if rc != 0:
         return {"check": "fonts", "status": "WARN", "detail": "pdffonts not available"}
     lines = [l for l in stdout.splitlines() if l.strip() and not l.startswith("name")]
