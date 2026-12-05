@@ -12,8 +12,24 @@ from pathlib import Path
 
 def run_cmd(cmd: list) -> tuple:
     """Run a shell command and return (stdout, stderr, returncode)."""
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        return "", str(exc), 127
     return result.stdout, result.stderr, result.returncode
+
+
+def _page_count(pdfinfo_output: str) -> int | None:
+    """Extract a positive page count from pdfinfo output."""
+    for line in pdfinfo_output.splitlines():
+        if line.startswith("Pages:"):
+            value = line.split(maxsplit=1)[-1].strip()
+            try:
+                pages = int(value)
+            except ValueError:
+                return None
+            return pages if pages > 0 else None
+    return None
 
 
 def check_file_exists(pdf_path: Path) -> dict:
@@ -31,18 +47,17 @@ def check_pdf_validity(pdf_path: Path) -> dict:
     stdout, stderr, rc = run_cmd(["pdfinfo", str(pdf_path)])
     if rc != 0:
         return {"check": "pdf_validity", "status": "FAIL", "detail": stderr or "pdfinfo failed"}
-    lines = stdout.splitlines()
-    pages = None
-    for line in lines:
-        if line.startswith("Pages:"):
-            pages = line.split()[1]
-            break
+    pages = _page_count(stdout)
+    if pages is None:
+        has_pages_field = any(line.startswith("Pages:") for line in stdout.splitlines())
+        detail = "Invalid page count" if has_pages_field else "Could not extract page count"
+        return {"check": "pdf_validity", "status": "FAIL", "detail": detail}
     return {"check": "pdf_validity", "status": "PASS", "detail": f"{pages} pages"}
 
 
 def check_arabic_text(pdf_path: Path) -> dict:
     """Extract text and count Arabic characters."""
-    stdout, stderr, rc = run_cmd(["pdftotext", str(pdf_path), "-"])
+    stdout, _stderr, rc = run_cmd(["pdftotext", str(pdf_path), "-"])
     if rc != 0:
         return {"check": "arabic_text", "status": "WARN", "detail": "pdftotext not available"}
     arabic_chars = sum(1 for ch in stdout if "\u0600" <= ch <= "\u06FF")
@@ -55,10 +70,10 @@ def check_arabic_text(pdf_path: Path) -> dict:
 
 def check_fonts_embedded(pdf_path: Path) -> dict:
     """Check if fonts are embedded using pdffonts."""
-    stdout, stderr, rc = run_cmd(["pdffonts", str(pdf_path)])
+    stdout, _stderr, rc = run_cmd(["pdffonts", str(pdf_path)])
     if rc != 0:
         return {"check": "fonts", "status": "WARN", "detail": "pdffonts not available"}
-    lines = [l for l in stdout.splitlines() if l.strip() and not l.startswith("name")]
+    lines = [line for line in stdout.splitlines() if line.strip() and not line.startswith("name")]
     if len(lines) > 0:
         return {"check": "fonts", "status": "PASS", "detail": f"{len(lines)} font entries"}
     return {"check": "fonts", "status": "WARN", "detail": "No fonts detected"}
@@ -70,15 +85,9 @@ def compare_page_counts(original: Path, translated: Path) -> dict:
     t_stdout, _, t_rc = run_cmd(["pdfinfo", str(translated)])
     if o_rc != 0 or t_rc != 0:
         return {"check": "page_count", "status": "WARN", "detail": "pdfinfo unavailable"}
-    o_pages = None
-    t_pages = None
-    for line in o_stdout.splitlines():
-        if line.startswith("Pages:"):
-            o_pages = int(line.split()[1])
-    for line in t_stdout.splitlines():
-        if line.startswith("Pages:"):
-            t_pages = int(line.split()[1])
-    if o_pages and t_pages:
+    o_pages = _page_count(o_stdout)
+    t_pages = _page_count(t_stdout)
+    if o_pages is not None and t_pages is not None:
         if o_pages == t_pages:
             return {"check": "page_count", "status": "PASS", "detail": f"{t_pages} pages match"}
         return {"check": "page_count", "status": "WARN", "detail": f"Original {o_pages} vs Translated {t_pages}"}
@@ -99,7 +108,7 @@ def validate_translation(original: str, translated: str) -> dict:
         check_arabic_text(trans),
         check_fonts_embedded(trans),
     ]
-    if orig.exists():
+    if original and orig.exists():
         checks.append(compare_page_counts(orig, trans))
 
     passed = sum(1 for c in checks if c["status"] == "PASS")
